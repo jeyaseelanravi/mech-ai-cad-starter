@@ -5,7 +5,7 @@ from fastmcp import Client
 from openai import AsyncOpenAI
 
 
-async def run_local_cad_agent(user_prompt: str, max_turns: int = 3) -> None:
+async def run_local_cad_agent(user_prompt: str, max_turns: int = 5) -> None:
     llm = AsyncOpenAI(
         base_url="http://localhost:11434/v1",
         api_key="ollama",
@@ -31,7 +31,7 @@ async def run_local_cad_agent(user_prompt: str, max_turns: int = 3) -> None:
                 "content": (
                     "You are a mechanical CAD automation assistant. Call the provided MCP tool "
                     "to generate and validate 3D parts. If a tool returns REJECTED with errors, "
-                    "fix the arguments based on the error message and call the tool again."
+                    "fix the arguments based on the error message (DECREASE hole or bore diameters when margin or web clearance is too small; INCREASE thickness when below minimum wall) and call the tool again."
                 ),
             },
             {"role": "user", "content": user_prompt},

@@ -6,7 +6,11 @@
     "memory": "16gb",
     "storage": "32gb"
   },
-  "postCreateCommand": "sudo apt-get update && sudo apt-get install -y libgl1 libxrender1 libglu1-mesa zstd git-lfs git-lfs && pip install --upgrade pip && pip install build123d fastmcp openai pint && curl -fsSL https://ollama.com/install.sh | sh && (nohup ollama serve > /tmp/ollama.log 2>&1 &) && sleep 5 && ollama pull qwen3:1.7b",
+  "mounts": [
+    "source=mech-ai-vscode-remote,target=/home/vscode/.vscode-remote,type=volume",
+    "source=mech-ai-ollama-models,target=/usr/share/ollama/.ollama,type=volume"
+  ],
+  "postCreateCommand": "sudo chown -R vscode:vscode /home/vscode/.vscode-remote && sudo apt-get update && sudo apt-get install -y libgl1 libxrender1 libglu1-mesa zstd git-lfs && pip install --upgrade pip && pip install build123d fastmcp openai pint && curl -fsSL https://ollama.com/install.sh | sh && (nohup ollama serve > /tmp/ollama.log 2>&1 &) && sleep 5 && ollama list | grep -q qwen3:1.7b || ollama pull qwen3:1.7b",
   "postStartCommand": "pgrep -x ollama > /dev/null || (nohup ollama serve > /tmp/ollama.log 2>&1 &)",
   "customizations": {
     "vscode": {
