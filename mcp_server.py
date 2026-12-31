@@ -1,3 +1,4 @@
+from pathlib import Path
 import math
 import pint
 from fastmcp import FastMCP
@@ -6,6 +7,8 @@ from build123d import (
     BuildPart,
     BuildSketch,
     Cylinder,
+    GeomType,
+    Vector,
     Locations,
     Mode,
     Plane,
@@ -16,6 +19,7 @@ from build123d import (
     export_step,
     export_stl,
     extrude,
+    import_step,
 )
 
 mcp = FastMCP("mech-ai-cad-server")
@@ -253,6 +257,80 @@ def generate_flanged_coupling(
         "mass_g": round(mass_g, 2),
         "files": [step_file, stl_file],
     }
+
+
+
+@mcp.tool
+def inspect_step_model(
+    step_path: str,
+    material: str | None = None,
+    min_clearance_mm: float = 3.0,
+) -> dict:
+    """Inspect an existing STEP file and return B-rep geometry, center of mass, hole diameters, and DFM clearance."""
+    path = Path(step_path)
+    if not path.exists():
+        return {"status": "ERROR", "error": f"STEP file not found: {step_path}"}
+
+    shape = import_step(str(path))
+    solids = shape.solids()
+    is_valid = all(s.is_valid for s in solids) if solids else bool(shape.is_valid)
+    bbox = shape.bounding_box()
+    com = shape.center()
+
+    # Identify internal cylindrical holes/bores via inward normal ray check
+    hole_faces = []
+    for f in shape.faces():
+        if f.geom_type == GeomType.CYLINDER:
+            pt = f.center()
+            normal = f.normal_at(pt)
+            opposite_pt = pt + normal * (2.0 * f.radius)
+            if f.distance_to(Vector(opposite_pt)) < 1e-3:
+                hole_faces.append(f)
+
+    hole_diameters_mm = sorted({round(f.radius * 2.0, 2) for f in hole_faces})
+
+    # Compute minimum 3D clearance from each hole to non-adjacent boundary faces
+    all_faces = shape.faces()
+    min_hole_clearance = None
+    for hf in hole_faces:
+        for other in all_faces:
+            if other is hf or hf.distance_to(other) <= 1e-4:
+                continue
+            dist = hf.distance_to(other)
+            if min_hole_clearance is None or dist < min_hole_clearance:
+                min_hole_clearance = dist
+
+    dfm_warnings = []
+    if min_hole_clearance is not None and min_hole_clearance < min_clearance_mm:
+        dfm_warnings.append(
+            f"Minimum hole-to-wall/edge clearance ({min_hole_clearance:.2f} mm) is below {min_clearance_mm} mm."
+        )
+
+    result = {
+        "status": "PASS" if (is_valid and not dfm_warnings) else "WARNING",
+        "file": str(path),
+        "solid_count": len(solids),
+        "is_valid_brep": is_valid,
+        "bounding_box_mm": [round(bbox.size.X, 2), round(bbox.size.Y, 2), round(bbox.size.Z, 2)],
+        "volume_mm3": round(shape.volume, 2),
+        "surface_area_mm2": round(shape.area, 2),
+        "center_of_mass_mm": [round(com.X, 2), round(com.Y, 2), round(com.Z, 2)],
+        "detected_hole_diameters_mm": hole_diameters_mm,
+        "min_hole_clearance_mm": round(min_hole_clearance, 2) if min_hole_clearance is not None else None,
+        "dfm_warnings": dfm_warnings,
+    }
+
+    if material:
+        mat_key = material.lower().strip()
+        if mat_key in DENSITIES_G_CM3:
+            vol_q = shape.volume * (ureg.mm ** 3)
+            density_q = DENSITIES_G_CM3[mat_key] * ureg.gram / (ureg.cm ** 3)
+            result["material"] = mat_key
+            result["mass_g"] = round((vol_q * density_q).to(ureg.gram).magnitude, 2)
+        else:
+            result["material_warning"] = f"Unknown material '{material}'; mass skipped."
+
+    return result
 
 
 if __name__ == "__main__":
