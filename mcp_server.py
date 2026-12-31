@@ -9,6 +9,7 @@ from build123d import (
     Locations,
     Mode,
     Plane,
+    PolarLocations,
     Pos,
     Rectangle,
     Rot,
@@ -50,7 +51,7 @@ def generate_l_bracket(
             "errors": [f"Unknown material '{material}'. Choose from: {list(DENSITIES_G_CM3)}"],
         }
 
-    # 1. Deterministic DFM & geometry safety gate (blocks bad AI-proposed dimensions)
+    # 1. Deterministic DFM & geometry safety gate
     errors = []
     min_wall = 3.0
     min_edge_margin = 3.0
@@ -103,6 +104,126 @@ def generate_l_bracket(
     gross_vol = (length * thickness + (height - thickness) * thickness) * width
     hole_vol = (2 * math.pi * (base_hole_dia / 2) ** 2 * thickness) + (
         math.pi * (bore_dia / 2) ** 2 * thickness
+    )
+    expected_vol = gross_vol - hole_vol
+
+    if not part.is_valid or abs(part.volume - expected_vol) > 1e-1:
+        return {
+            "status": "FAILED_VERIFICATION",
+            "is_valid": bool(part.is_valid),
+            "actual_volume_mm3": round(part.volume, 2),
+            "expected_volume_mm3": round(expected_vol, 2),
+        }
+
+    # 4. Unit-safe mass calculation
+    vol_q = part.volume * (ureg.mm ** 3)
+    density_q = DENSITIES_G_CM3[mat_key] * ureg.gram / (ureg.cm ** 3)
+    mass_g = (vol_q * density_q).to(ureg.gram).magnitude
+
+    step_file = f"{output_name}.step"
+    stl_file = f"{output_name}.stl"
+    export_step(part, step_file)
+    export_stl(part, stl_file)
+
+    return {
+        "status": "PASS",
+        "material": mat_key,
+        "bounding_box_mm": [round(bbox.size.X, 2), round(bbox.size.Y, 2), round(bbox.size.Z, 2)],
+        "volume_mm3": round(part.volume, 2),
+        "mass_g": round(mass_g, 2),
+        "files": [step_file, stl_file],
+    }
+
+
+@mcp.tool
+def generate_flanged_coupling(
+    flange_od: float = 100.0,
+    flange_thickness: float = 10.0,
+    hub_od: float = 50.0,
+    total_length: float = 40.0,
+    bore_dia: float = 20.0,
+    pcd: float = 75.0,
+    bolt_hole_dia: float = 8.4,
+    num_bolts: int = 4,
+    material: str = "steel_1018",
+    output_name: str = "coupling_mcp",
+) -> dict:
+    """Generate a DFM-checked parametric flanged shaft coupling with a circular bolt pattern.
+
+    All dimensions are in millimeters (mm). Supported materials: al6061, steel_1018, ss304.
+    """
+    mat_key = material.lower().strip()
+    if mat_key not in DENSITIES_G_CM3:
+        return {
+            "status": "REJECTED",
+            "errors": [f"Unknown material '{material}'. Choose from: {list(DENSITIES_G_CM3)}"],
+        }
+
+    # 1. Deterministic DFM & radial clearance checks
+    errors = []
+    min_wall = 3.0
+    min_edge_margin = 3.0
+    hub_length = total_length - flange_thickness
+
+    if flange_thickness < min_wall:
+        errors.append(f"Flange thickness {flange_thickness} mm is below minimum wall ({min_wall} mm).")
+    if hub_length < 5.0:
+        errors.append(f"Hub protrusion {hub_length:.2f} mm must be at least 5.0 mm (increase total_length).")
+
+    hub_wall = (hub_od - bore_dia) / 2.0
+    if hub_wall < min_wall:
+        errors.append(f"Hub radial wall ({hub_wall:.2f} mm) is below minimum ({min_wall} mm); reduce bore_dia or increase hub_od.")
+
+    outer_rim_margin = (flange_od / 2.0) - (pcd / 2.0) - (bolt_hole_dia / 2.0)
+    hub_bolt_margin = (pcd / 2.0) - (hub_od / 2.0) - (bolt_hole_dia / 2.0)
+
+    if outer_rim_margin < min_edge_margin:
+        errors.append(f"Bolt holes too close to flange outer edge (margin {outer_rim_margin:.2f} mm < {min_edge_margin} mm).")
+    if hub_bolt_margin < min_edge_margin:
+        errors.append(f"Bolt holes collide with hub OD (clearance {hub_bolt_margin:.2f} mm < {min_edge_margin} mm).")
+
+    if num_bolts < 2 or num_bolts > 12:
+        errors.append(f"num_bolts ({num_bolts}) must be between 2 and 12.")
+    else:
+        bolt_chord = pcd * math.sin(math.pi / num_bolts)
+        bolt_web = bolt_chord - bolt_hole_dia
+        if bolt_web < min_edge_margin:
+            errors.append(f"Adjacent bolt holes too close (web {bolt_web:.2f} mm < {min_edge_margin} mm).")
+
+    if errors:
+        return {"status": "REJECTED", "errors": errors}
+
+    # 2. Build parametric B-rep solid
+    with BuildPart() as bp:
+        Cylinder(radius=flange_od / 2.0, height=flange_thickness, align=(Align.CENTER, Align.CENTER, Align.MIN))
+        with Locations((0.0, 0.0, flange_thickness)):
+            Cylinder(radius=hub_od / 2.0, height=hub_length, align=(Align.CENTER, Align.CENTER, Align.MIN))
+        with Locations((0.0, 0.0, -1.0)):
+            Cylinder(
+                radius=bore_dia / 2.0,
+                height=total_length + 2.0,
+                align=(Align.CENTER, Align.CENTER, Align.MIN),
+                mode=Mode.SUBTRACT,
+            )
+            with PolarLocations(radius=pcd / 2.0, count=num_bolts):
+                Cylinder(
+                    radius=bolt_hole_dia / 2.0,
+                    height=flange_thickness + 2.0,
+                    align=(Align.CENTER, Align.CENTER, Align.MIN),
+                    mode=Mode.SUBTRACT,
+                )
+
+    part = bp.part
+
+    # 3. Post-build geometric & volumetric verification
+    bbox = part.bounding_box()
+    gross_vol = (
+        math.pi * (flange_od / 2.0) ** 2 * flange_thickness
+        + math.pi * (hub_od / 2.0) ** 2 * hub_length
+    )
+    hole_vol = (
+        math.pi * (bore_dia / 2.0) ** 2 * total_length
+        + num_bolts * math.pi * (bolt_hole_dia / 2.0) ** 2 * flange_thickness
     )
     expected_vol = gross_vol - hole_vol
 

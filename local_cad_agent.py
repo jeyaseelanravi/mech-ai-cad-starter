@@ -43,6 +43,7 @@ async def run_local_cad_agent(user_prompt: str, max_turns: int = 5) -> None:
                 messages=messages,
                 tools=openai_tools,
                 tool_choice="auto",
+                extra_body={"think": False},
             )
 
             msg = response.choices[0].message
